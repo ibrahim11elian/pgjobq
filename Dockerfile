@@ -4,7 +4,7 @@
 # ---------------------------------------------------------------------------
 # deps: install with the lockfile only, so this layer caches across source edits
 # ---------------------------------------------------------------------------
-FROM node:22.22-alpine AS deps
+FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -35,7 +35,7 @@ RUN npm prune --omit=dev
 # ---------------------------------------------------------------------------
 # runtime
 # ---------------------------------------------------------------------------
-FROM node:22.22-alpine AS runtime
+FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -45,7 +45,14 @@ ENV NODE_OPTIONS="--unhandled-rejections=strict"
 # dumb-init reaps zombies and forwards SIGTERM to the Node process. Without a real init,
 # PID 1 signal semantics mean SIGTERM is ignored and the container is SIGKILLed after the
 # grace period — which strands every in-flight job for a full lease period on each deploy.
-RUN apk add --no-cache dumb-init
+# Apply Alpine security fixes published after the pinned Node image was built.
+# Runtime starts Node directly; package managers and their bundled dependencies are unused.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache dumb-init \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /opt/yarn-* \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+              /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm /usr/local/bin/pnpx
 
 COPY --from=build /app/node_modules              ./node_modules
 COPY --from=build /app/package.json              ./package.json
