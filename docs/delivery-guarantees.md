@@ -9,9 +9,9 @@ separate process can. Section "Why not exactly-once" explains why in one paragra
 
 ### What is guaranteed
 
-1. **No concurrent double-delivery.** A job is never in the `running` state for two
-   workers at the same instant. Guaranteed by `SELECT ... FOR UPDATE SKIP LOCKED`
-   within a single atomic claim statement.
+1. **One current owner.** `SELECT ... FOR UPDATE SKIP LOCKED` serializes claims within
+   a single atomic statement. After lease expiry, a stale handler can still run alongside
+   a new owner; the ownership fence rejects its state writes, not its external effects.
 2. **No silent loss.** Once an enqueue transaction commits, the job either reaches a
    terminal state or remains visible in a non-terminal one. It is never dropped.
 3. **Bounded attempts.** No job is delivered more than `max_attempts` times, under any
@@ -21,17 +21,17 @@ separate process can. Section "Why not exactly-once" explains why in one paragra
    produce exactly one job. Enforced by a unique index, not a read-then-write check.
 5. **Crash recovery.** A job whose worker dies is re-delivered once its lease expires,
    or dead-lettered if it was on its final attempt.
-6. **Exactly-once _effect_, conditionally.** If your handler is idempotent, its effect
-   occurs exactly once regardless of how many times the job is delivered.
+6. **Effect deduplication is the handler's contract.** The queue can repeat execution.
+   Preventing duplicate effects depends on your downstream service or database transaction,
+   including concurrent attempts and the lifetime of any idempotency keys.
 
-Point 6 is where your code is part of the guarantee, and it is not a get-out clause —
-it is the standard contract of every at-least-once queue. The rest of this document is
-about holding up your end of it.
+These properties assume PostgreSQL retains acknowledged commits and recovery processes
+continue running. Worker-crash checks do not establish disk, replication, or failover
+durability. Terminal history may later be removed by configured retention.
 
 ## The duplicate-execution window
 
-There is exactly one window in which a job runs twice. It is not hidden and it is not
-closable:
+A crash can cause a job to run twice in this window:
 
 ```
   worker A                                          database
@@ -122,17 +122,22 @@ to repeat. `UPDATE ... SET count = count + 1` is not.
 **3. Deduplicate in your own database, in the same transaction as the effect.**
 
 ```ts
-await db.transaction(async (tx) => {
+import { sql } from '@pgjobq/core';
+
+// Inside the handler: db is a Db; ctx.id is the stable job id.
+await db.withTransaction(async (tx) => {
   const claimed = await tx.query(
-    `INSERT INTO processed_job (job_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING job_id`,
-    [ctx.id],
+    sql(`INSERT INTO processed_job (job_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING job_id`, [
+      ctx.id,
+    ]),
   );
   if (claimed.rowCount === 0) return; // already applied
-  await tx.query(`UPDATE account SET balance = balance - $1 WHERE id = $2`, [amount, id]);
+  await tx.query(sql(`UPDATE account SET balance = balance - $1 WHERE id = $2`, [amount, id]));
 });
 ```
 
-The marker insert and the effect must be in **one transaction**. Split them and you have
+`processed_job.job_id` must have a unique or primary-key constraint. The marker insert
+and the effect must be in **one transaction**. Split them and you have
 reproduced the original problem one layer down.
 
 ### What does not work
@@ -188,17 +193,19 @@ actual trade.
 
 Honest accounting of which guarantees are currently backed by an automated check:
 
-| Guarantee                              | Verified by                                                                | Status                        |
-| -------------------------------------- | -------------------------------------------------------------------------- | ----------------------------- |
-| No concurrent double-delivery          | `npm run smoke` — 6 parallel claimers, asserts no id claimed twice         | Verified                      |
-| Ownership fence rejects stale writes   | `npm run smoke` — wrong `worker_id` and wrong `attempt` both affect 0 rows | Verified                      |
-| Attempt bound enforced by the database | `npm run smoke` — `attempt > max_attempts` insert rejected                 | Verified                      |
-| Idempotent enqueue under concurrency   | `npm run smoke` — 8 concurrent duplicate enqueues produce 1 row            | Verified                      |
-| Lease recovery re-delivers             | `npm run smoke` — expired lease recovered, attempt preserved               | Verified                      |
-| Non-retryable short-circuits           | `npm run smoke` + worker run — dead at attempt 1                           | Verified                      |
-| Exactly-once effect under `SIGKILL`    | **Not yet implemented**                                                    | Requirement 17.2, outstanding |
-| No loss across DB connection loss      | **Not yet implemented**                                                    | Requirement 17.3, outstanding |
+| Guarantee                              | Verified by                                                                 | Status                                            |
+| -------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------- |
+| Distinct concurrent claims             | `npm run smoke` — 6 parallel claimers, asserts no id claimed twice          | Verified                                          |
+| Ownership fence rejects stale writes   | `npm run smoke` — wrong `worker_id` and wrong `attempt` both affect 0 rows  | Verified                                          |
+| Attempt bound enforced by the database | `npm run smoke` — `attempt > max_attempts` insert rejected                  | Verified                                          |
+| Idempotent enqueue under concurrency   | `npm run smoke` — 8 concurrent duplicate enqueues produce 1 row             | Verified                                          |
+| Lease recovery re-delivers             | `npm run smoke` — expired lease recovered, attempt preserved                | Verified                                          |
+| Non-retryable short-circuits           | `npm run smoke` + worker run — dead at attempt 1                            | Verified                                          |
+| Effect counts after worker `SIGKILL`   | `npm run chaos` — two deliveries, one idempotent effect / two naive effects | Verified locally, bounded scenario                |
+| Recovery across repeated worker kills  | `npm run chaos:durability` — 150 jobs, three kills                          | See [record and limits](recovery-verification.md) |
+| DB connection loss/restart or failover | Not exercised by the worker-kill harnesses                                  | Unverified                                        |
 
-The two outstanding items are the chaos tests. Until they exist, the exactly-once-effect
-claim rests on the design and on the deterministic checks above, not on a
-crash-under-load demonstration. That distinction is stated here rather than glossed over.
+[Recovery verification](recovery-verification.md) records the local environment and the
+harness timing failure found and fixed during execution. The fixture models sequential
+redelivery after the old worker exits; its effect helper is not safe for overlapping
+attempts. The production transaction pattern above uses a unique constraint for that reason.

@@ -33,6 +33,7 @@
     "gen:docs": "tsx packages/core/src/cli/gen-docs.ts",
     "chaos": "tsx --env-file-if-exists=.env bench/chaos/kill-test.ts",
     "chaos:durability": "tsx --env-file-if-exists=.env bench/chaos/durability.ts",
+    "demo:recovery": "bash scripts/demo-recovery.sh",
     "verify": "npm run build && npm run smoke && npm run chaos && npm run chaos:durability",
     "dev": "npm run db:up && npm run migrate:up && npm run seed",
     "test": "vitest run --project unit",

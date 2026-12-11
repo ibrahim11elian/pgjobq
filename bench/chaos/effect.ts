@@ -63,9 +63,10 @@ export async function recordExecution(
 /**
  * The side effect — the thing that must happen exactly once.
  *
- * `idempotent` guards the insert with `NOT EXISTS` in the SAME statement, so it is atomic:
- * two concurrent attempts cannot both pass the check. This is the pattern
- * docs/delivery-guarantees.md asks handlers to follow.
+ * `idempotent` skips a previously committed effect with `NOT EXISTS`. This only models
+ * sequential redelivery after the old worker has exited. Concurrent statements can both
+ * see no row and insert; this is not the constraint-backed production pattern documented
+ * in docs/delivery-guarantees.md. The harness does not test overlapping stale handlers.
  *
  * `naive` inserts unconditionally. It exists to prove the duplicate-execution window is
  * real and that idempotency is what closes it — not anything the queue does.
