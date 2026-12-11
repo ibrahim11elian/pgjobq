@@ -84,6 +84,16 @@ new WorkerPool({
 
 Session-mode pooling is fine. Only transaction and statement mode break `LISTEN`.
 
+## Runtime image
+
+The Dockerfile pins Node.js 22.23.4 by image digest and applies available Alpine package
+updates during the runtime build. Rebuild without the layer cache to pick up later distro
+fixes. CI scans the resulting image and fails on fixable high/critical vulnerabilities.
+
+The runtime stage omits npm, npx, Yarn, and Corepack; use the direct `node` entry points
+below, including the migration example. Package managers remain available in the build
+stages. The final image still runs as `node` under `dumb-init`.
+
 ## Processes
 
 Two entry points from one image. The queue is the coordination mechanism, so they need no
