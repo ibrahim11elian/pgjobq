@@ -20,7 +20,12 @@ import { applyEffect, recordExecution, type EffectMode } from './effect.js';
 
 type Mode = EffectMode | 'drain';
 
-function parseArgs(argv: string[]): { queue: string; mode: Mode; workerId: string } {
+function parseArgs(argv: string[]): {
+  queue: string;
+  mode: Mode;
+  workerId: string;
+  pauseAfter: number;
+} {
   const get = (flag: string): string | undefined => {
     const i = argv.indexOf(flag);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -29,6 +34,7 @@ function parseArgs(argv: string[]): { queue: string; mode: Mode; workerId: strin
     queue: get('--queue') ?? 'chaos',
     mode: (get('--mode') ?? 'idempotent') as Mode,
     workerId: get('--worker-id') ?? `victim-${process.pid}`,
+    pauseAfter: Number(get('--pause-after') ?? Infinity),
   };
 }
 
@@ -36,7 +42,13 @@ function parseArgs(argv: string[]): { queue: string; mode: Mode; workerId: strin
  * Processes jobs continuously until killed. Used by the durability test, which decides when
  * to pull the plug.
  */
-async function runDrain(db: Db, queue: string, workerId: string): Promise<never> {
+async function runDrain(
+  db: Db,
+  queue: string,
+  workerId: string,
+  pauseAfter: number,
+): Promise<never> {
+  let completed = 0;
   for (;;) {
     const res = await db.query<ClaimedJobRow>(claimJobs({ queue, limit: 1, workerId }));
     const job = res.rows[0];
@@ -46,7 +58,15 @@ async function runDrain(db: Db, queue: string, workerId: string): Promise<never>
     }
     await recordExecution(db, job.id, job.attempt, workerId);
     await applyEffect(db, job.id, 'idempotent');
+    // Stop at a durable in-flight effect. The parent observes it in Postgres, so fast
+    // machines cannot drain the next round's fixtures between polling intervals.
+    if (completed === pauseAfter) {
+      await new Promise<never>(() => {
+        setInterval(() => undefined, 1000);
+      });
+    }
     await db.query(completeJob({ id: job.id, workerId, attempt: job.attempt }));
+    completed += 1;
   }
 }
 
@@ -86,7 +106,7 @@ async function main(): Promise<void> {
   // Branch explicitly rather than relying on control-flow narrowing after an infinite
   // loop, which is subtle enough to be worth avoiding.
   if (args.mode === 'drain') {
-    await runDrain(db, args.queue, args.workerId);
+    await runDrain(db, args.queue, args.workerId, args.pauseAfter);
     return;
   }
 

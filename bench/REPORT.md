@@ -123,19 +123,25 @@ Until it has, the bloat claim in `docs/scope.md` is reasoning, not evidence.
 Dead tuples fell during the run, so autovacuum was working — but a single pass cannot
 distinguish "keeping up" from "briefly ahead".
 
+## Worker-crash verification (2026-12-11–12)
+
+The crash checks have now been executed. These correctness results are separate from the
+Windows throughput measurements above; no new performance numbers were collected.
+See [recovery verification](../docs/recovery-verification.md) for the macOS/Docker and
+Linux-container environment, the durability harness timing failure and fix, exact commands,
+output excerpts, and named exclusions. `npm run chaos` passed 32/32 with two deliveries
+and one idempotent effect versus two naive effects. The durability fixture is 150 jobs and
+three worker kills; it is not a database restart/failover test.
+
 ## What is not measured yet
 
 Stated plainly so no reader assumes otherwise:
 
-- **The kill test.** `bench/chaos/kill-test.ts` and `bench/chaos/durability.ts` now exist
-  but have **never been executed** — they were written in a session without command
-  execution. No results are reported here because none have been produced. The headline
-  exactly-once-effect claim is still demonstrated only by the deterministic smoke checks.
-  Run `npm run chaos` and `npm run chaos:durability`, then add the output to this file.
 - **Sustained bloat steady state**, per above.
 - **MultiXact wait events**, which would explain the lock-mode result.
 - **Comparison against `pg-boss` and `graphile-worker`** on identical hardware.
-- **Linux numbers.** Everything here carries Docker Desktop on Windows overhead.
+- **Native Linux throughput.** The published throughput measurements carry Docker Desktop
+  on Windows overhead; the Linux-container crash checks add no performance numbers.
 - **HTTP API throughput.** The API adds validation, auth, and rate limiting per
   request; none of that is in these figures.
 

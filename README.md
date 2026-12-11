@@ -4,11 +4,10 @@ A durable background-job engine whose only infrastructure dependency is PostgreS
 Workers claim jobs concurrently with `SELECT ... FOR UPDATE SKIP LOCKED` — no broker, no
 Redis, no second system to operate.
 
-**Delivery semantics: at-least-once with idempotency support.** Not exactly-once, which is
-not achievable across a process boundary. What is guaranteed: a job is never held by two
-workers concurrently, an acknowledged enqueue is never silently lost, no job exceeds its
-attempt limit, and an idempotent handler produces its effect exactly once.
-[The precise guarantee, including the one window where duplicate execution is possible.](docs/delivery-guarantees.md)
+**Delivery semantics: at-least-once with idempotency support.** Claims have one current
+owner, and stale completion writes are fenced. A handler can still repeat a side effect
+after recovery; effect deduplication is the handler's responsibility.
+[The contract and duplicate-execution window.](docs/delivery-guarantees.md)
 
 ---
 
@@ -90,27 +89,24 @@ seeded backlog drain. API docs at [http://localhost:3001/docs](http://localhost:
 ## Verify it yourself
 
 ```bash
-npm run smoke             # 54 checks against real Postgres        — passing
-npm run api:smoke         # 55 checks against the running API      — passing
-npm run chaos             # SIGKILL mid-handler                    — NEVER RUN
-npm run chaos:durability  # repeated kills under load              — NEVER RUN
+npm ci
+npm run demo:recovery      # creates and removes its own disposable Postgres 18.6
 ```
 
-`smoke` asserts the claims this design rests on: 6 parallel claimers never receive the same
-job, 8 concurrent duplicate enqueues produce exactly one row, the ownership fence rejects
-both a wrong `worker_id` and a wrong `attempt`, an expired lease is recovered with its
-attempt preserved, the claim plan uses the partial index with **no sort node**, and cron
-survives a DST spring-forward.
+The demo runs migrations and `npm run verify`: build, smoke, SIGKILL, then durability.
+For an existing disposable database, the commands are `npm run smoke`, `npm run chaos`,
+and `npm run chaos:durability`; run them serially without other database users.
+`npm run api:smoke` separately requires a running API and smoke credentials.
 
-`chaos` is the one that matters most and **has never been executed.** It kills a worker with
-a real `SIGKILL` after its side effect is durable but before completion is recorded, then
-asserts the job is delivered exactly twice, an idempotent handler's effect lands **once**,
-and — as a control — a naive handler's lands **twice**. That control run is the point: it
-proves the duplicate-execution window is real and that idempotency is what closes it, rather
-than anything the queue does.
+Verified locally on 2026-12-11–12: smoke **54/54**, API smoke **55/55**, SIGKILL **32/32**.
+The SIGKILL check records two deliveries with one idempotent effect, versus two effects
+for the naive control. Durability covers 150 jobs and three worker kills. A timing failure
+found during verification was fixed by pausing children at committed in-flight effects.
 
-It was written in a session where command execution was unavailable, so treat it as unproven
-code until you have run it. `npm run verify` runs everything in sequence.
+[Commands, recorded outcomes, environment, and limits](docs/recovery-verification.md).
+The CI matrix now includes both crash checks before API background loops start; hosted CI
+execution is still pending. These are bounded worker-crash checks, not evidence for
+exactly-once delivery, database failover, or universal zero loss.
 
 ## Usage
 
@@ -274,19 +270,13 @@ correctness paths can be driven directly.
 
 ## Honest status
 
-Working and verified end to end: schema, claim path, leases and recovery, retries, DLQ,
-scheduling, retention, HTTP API, dashboard, benchmark. 109 automated checks pass against a
-real database.
+Local smoke and crash verification is recorded in
+[recovery verification](docs/recovery-verification.md), including the timing failure found
+in the durability harness and the fix. Handler effects still require idempotency; stale
+handlers that overlap after lease expiry and database failures remain outside those checks.
 
 **Not yet done, and it matters:**
 
-- **The `SIGKILL` chaos test is written but has never been run.** `bench/chaos/` holds it:
-  kill a worker after its side effect is durable but before completion is recorded, then
-  assert the job is delivered exactly twice, an idempotent handler's effect lands once, and
-  a naive handler's lands twice. It was written in a session where command execution was
-  unavailable, so **treat it as unproven code, not as evidence.** Run it with
-  `npm run chaos` and `npm run chaos:durability`. Until those pass, "zero lost jobs under
-  worker failure" is a design argument.
 - **A formal test suite.** Deliberately deferred for delivery speed. The smoke runs are
   executable verification, not a test suite — no fixtures, no isolation, no coverage.
 - **Sustained bloat measurement**, a comparison against `pg-boss` and `graphile-worker`,

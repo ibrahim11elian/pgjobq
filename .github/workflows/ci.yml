@@ -79,6 +79,16 @@ jobs:
       - name: Engine smoke checks
         run: npm run smoke
 
+      # Run serially before the API starts its reaper/scheduler/retention loops.
+      # These harnesses share bookkeeping tables and require a disposable database.
+      - name: SIGKILL recovery and idempotency control
+        timeout-minutes: 3
+        run: npm run chaos
+
+      - name: Repeated worker kills under load
+        timeout-minutes: 3
+        run: npm run chaos:durability
+
       - name: Start API
         # `&` backgrounds the server, and because there is no `exit` here the process
         # survives into the following steps. An earlier version ran `exit 0` once the

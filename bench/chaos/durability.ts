@@ -40,6 +40,7 @@ const VICTIM = path.join(HERE, 'victim.ts');
 const QUEUE = 'chaos_durability';
 const TOTAL_JOBS = 150;
 const KILL_ROUNDS = 3;
+const COMPLETIONS_PER_ROUND = Math.floor(TOTAL_JOBS / (KILL_ROUNDS + 2));
 /** Short, so leases from killed workers expire inside the test's runtime. */
 const LEASE_SECONDS = 2;
 /** Generous, because a job may be re-delivered several times as workers keep dying. */
@@ -72,19 +73,21 @@ function spawnDrainer(workerId: string): ChildProcess {
       'drain',
       '--worker-id',
       workerId,
+      '--pause-after',
+      String(COMPLETIONS_PER_ROUND),
     ],
     { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'] },
   );
 }
 
 /** Waits for a killed child to actually be gone, so the next round does not race it. */
-function waitForExit(child: ChildProcess): Promise<void> {
+function waitForExit(child: ChildProcess): Promise<NodeJS.Signals | null> {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
+      resolve(child.signalCode);
       return;
     }
-    child.once('exit', () => resolve());
+    child.once('exit', (_code, signal) => resolve(signal));
   });
 }
 
@@ -186,29 +189,51 @@ async function main(): Promise<void> {
     // ---- kill rounds ----
     for (let round = 1; round <= KILL_ROUNDS; round++) {
       const before = await terminalCount(db);
-      const child = spawnDrainer(`drainer-${round}`);
-
-      // Let it make real progress, then kill it mid-flight. Killing too early would test
-      // nothing; too late and there is nothing left to interrupt.
-      const target = before + Math.floor(TOTAL_JOBS / (KILL_ROUNDS + 2));
-      const deadline = Date.now() + 20_000;
-      while (Date.now() < deadline) {
-        if ((await terminalCount(db)) >= target) break;
-        await sleep(100);
+      const workerId = `drainer-${round}`;
+      const child = spawnDrainer(workerId);
+      let stderr = '';
+      child.stderr?.on('data', (d: Buffer) => {
+        stderr = (stderr + d.toString()).slice(-4000);
+      });
+      let paused = false;
+      let signal: NodeJS.Signals | null = null;
+      try {
+        const deadline = Date.now() + 20_000;
+        while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+          // Read progress first: an older in-flight observation could belong to the
+          // last completed job, rather than the job held at the pause point.
+          const completed = await terminalCount(db);
+          const inFlight = await db.query<{ ready: boolean }>(
+            sql(
+              `SELECT EXISTS (
+                 SELECT 1 FROM job j JOIN chaos_effect e ON e.job_id = j.id::text
+                  WHERE j.queue = $1 AND j.worker_id = $2 AND j.state = 'running'
+               ) AS ready`,
+              [QUEUE, workerId],
+            ),
+          );
+          if (completed === before + COMPLETIONS_PER_ROUND && inFlight.rows[0]?.ready) {
+            paused = true;
+            break;
+          }
+          await sleep(100);
+        }
+      } finally {
+        child.kill('SIGKILL');
+        signal = await waitForExit(child);
       }
 
       const progressed = await terminalCount(db);
-      child.kill('SIGKILL');
-      await waitForExit(child);
-
       console.log(
         `  round ${round}: killed worker after ${progressed - before} completions ` +
           `(${progressed}/${TOTAL_JOBS} terminal)`,
       );
-      check(`round ${round} worker made progress before being killed`, progressed > before, {
+      check(`round ${round} reached a committed in-flight effect after the fixed batch`, paused, {
         before,
         after: progressed,
+        stderr,
       });
+      check(`round ${round} worker died by SIGKILL`, signal === 'SIGKILL', { signal });
     }
 
     const midRun = await stateCounts(db);
@@ -248,7 +273,7 @@ async function main(): Promise<void> {
     );
     const n = Number(redelivered.rows[0]?.n ?? 0);
     console.log(`  ${n} job(s) were re-delivered after a worker died`);
-    check('at least one job was actually re-delivered (the kills mattered)', n > 0, { n });
+    check('one job per kill round was re-delivered', n === KILL_ROUNDS, { n });
 
     // Nothing should have exhausted its attempts — the kills were not the job's fault.
     const dead = final['dead'] ?? 0;

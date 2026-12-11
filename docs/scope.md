@@ -154,32 +154,32 @@ the listener validates and refuses rather than letting that happen quietly.
 
 What is actually verified, versus asserted. The honest version.
 
-| Area                                        | Status                                                         |
-| ------------------------------------------- | -------------------------------------------------------------- |
-| Claim exclusivity under concurrency         | Verified — `npm run smoke`                                     |
-| Ownership fence (both predicates)           | Verified — `npm run smoke`                                     |
-| Attempt bound (database constraint)         | Verified — `npm run smoke`                                     |
-| Idempotent enqueue under race               | Verified — 8 concurrent duplicates → 1 row                     |
-| Lease recovery                              | Verified — `npm run smoke`                                     |
-| Claim uses the partial index, no sort       | Verified — `EXPLAIN` assertion on 5,000 seeded rows            |
-| Cron DST spring-forward                     | Verified — fixed-date check                                    |
-| Scheduler exactly-one-per-occurrence        | Verified — same occurrence deduped, different occurrence fires |
-| HTTP status codes, auth, pagination         | Verified — 55 API checks                                       |
-| `traceparent` propagated into the job row   | Verified — covered by the API checks                           |
-| Throughput and scaling knee                 | Measured — [bench/REPORT.md](../bench/REPORT.md)               |
-| Lock mode comparison                        | Measured — result contradicts theory, mechanism unexplained    |
-| **Exactly-once effect under `SIGKILL`**     | **Harness written, NOT YET RUN** — Requirement 17.2            |
-| **No loss across worker kills**             | **Harness written, NOT YET RUN** — Requirement 17.3            |
-| **OpenTelemetry span emission**             | **Not implemented** — Requirement 13.4                         |
-| **Sustained bloat steady state**            | **Not implemented** — Requirement 17.9                         |
-| **Comparison vs pg-boss / graphile-worker** | **Not implemented** — Requirement 17.10                        |
-| **Formal test suite**                       | **Not implemented** — deferred deliberately                    |
+| Area                                        | Status                                                                        |
+| ------------------------------------------- | ----------------------------------------------------------------------------- |
+| Claim exclusivity under concurrency         | Verified — `npm run smoke`                                                    |
+| Ownership fence (both predicates)           | Verified — `npm run smoke`                                                    |
+| Attempt bound (database constraint)         | Verified — `npm run smoke`                                                    |
+| Idempotent enqueue under race               | Verified — 8 concurrent duplicates → 1 row                                    |
+| Lease recovery                              | Verified — `npm run smoke`                                                    |
+| Claim uses the partial index, no sort       | Verified — `EXPLAIN` assertion on 5,000 seeded rows                           |
+| Cron DST spring-forward                     | Verified — fixed-date check                                                   |
+| Scheduler exactly-one-per-occurrence        | Verified — same occurrence deduped, different occurrence fires                |
+| HTTP status codes, auth, pagination         | Verified — 55 API checks                                                      |
+| `traceparent` propagated into the job row   | Verified — covered by the API checks                                          |
+| Throughput and scaling knee                 | Measured — [bench/REPORT.md](../bench/REPORT.md)                              |
+| Lock mode comparison                        | Measured — result contradicts theory, mechanism unexplained                   |
+| Effect counts under worker `SIGKILL`        | Verified locally — two deliveries, one idempotent effect / two naive effects  |
+| Bounded recovery across worker kills        | 150 fixtures, three kills — see [record and limits](recovery-verification.md) |
+| **OpenTelemetry span emission**             | **Not implemented** — Requirement 13.4                                        |
+| **Sustained bloat steady state**            | **Not implemented** — Requirement 17.9                                        |
+| **Comparison vs pg-boss / graphile-worker** | **Not implemented** — Requirement 17.10                                       |
+| **Formal test suite**                       | **Not implemented** — deferred deliberately                                   |
 
-Note on the two "harness written, not yet run" rows: `bench/chaos/` now contains the
-`SIGKILL` and durability harnesses, but they have never been executed — they were written
-in a session where command execution was unavailable. Until `npm run chaos` passes, treat
-them as unproven code, not as evidence. "Zero lost jobs under worker failure" remains a
-design claim rather than a measured one.
+The worker-crash harnesses were executed on 2026-12-11–12. A timing failure in durability
+was fixed by pausing workers after a fixed batch and a committed in-flight effect.
+[Recovery verification](recovery-verification.md) records the commands, environment,
+outcomes, and exclusions. Database restarts/failover and overlapping stale handlers remain
+untested. Hosted Linux CI is configured but has not been observed here.
 
 On tracing: `traceparent` capture and propagation into the job row works, so a producer's
 trace id reaches the worker. No spans are created or exported. An `@opentelemetry/api`

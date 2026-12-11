@@ -336,14 +336,12 @@ caught six real bugs: the retention `FOR UPDATE` failure, the IPv6 rate-limiter 
 the lazily-validated timezone returning 500, the stale-`dist` import, and both port
 collisions.
 
-What is missing, and matters: the `SIGKILL` chaos test (Requirement 17.2) and the
-durability test (17.3) have now been **written** — see `bench/chaos/` — but never **run**,
-because they were authored in a session where command execution was unavailable.
+The worker `SIGKILL` and durability harnesses were run on 2026-12-11–12. Verification
+exposed a timing failure: fast children consumed the next rounds' fixtures before polling
+could kill them. Children now pause after a fixed batch and a committed in-flight effect;
+the parent verifies the exit signal and redelivery for all three rounds.
 
-Written-and-unrun is not done, and this is the wrong document to blur that distinction.
-Until `npm run chaos` and `npm run chaos:durability` pass, the project's headline
-demonstration is unproven code and "zero lost jobs under worker failure" remains a design
-argument. [bench/REPORT.md](../bench/REPORT.md) and
-[scope.md](./scope.md#verification-status) say the same.
-
-**This remains the largest outstanding gap in the project.**
+[Recovery verification](recovery-verification.md) records commands, results, environment,
+and limits. This establishes the bounded synthetic worker-death scenarios; it does not
+establish database failover durability or concurrent stale-handler effect deduplication.
+The CI matrix now runs these checks serially before starting the API.

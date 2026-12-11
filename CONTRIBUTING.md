@@ -27,10 +27,15 @@ npm run lint
 npm run format:check
 npm run smoke          # 54 checks against real Postgres
 npm run api:smoke      # 55 checks against a running API
+npm run chaos          # SIGKILL after a committed effect
+npm run chaos:durability # three kills across 150 synthetic jobs
 npm run gen:docs       # regenerate docs/state-machine.md
 ```
 
-CI runs all of these plus the container build and a Trivy scan.
+CI runs all of these plus the container build and a Trivy scan. Both chaos checks run
+serially before the API starts its background loops. They create/drop shared bookkeeping
+tables, so use a disposable database with no other users. `npm run demo:recovery` creates
+and removes its own database container; see [commands and limits](docs/recovery-verification.md).
 
 **Rebuild `core` after changing it.** The server and worker import `@pgjobq/core` through
 its `exports` map, which points at `dist/`, not `src/`. Editing core and restarting the
